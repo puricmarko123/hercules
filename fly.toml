@@ -1,0 +1,28 @@
+# fly.toml — deploy config for Hercules.
+# Rename "app" to a unique name, then: fly volumes create hercules_data --size 1 && fly deploy
+
+app = "hercules"
+primary_region = "ord"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  HERCULES_DB = "/data/hercules.db"
+
+# SQLite lives on a persistent volume. Create it once with:
+#   fly volumes create hercules_data --size 1 --region ord
+[mounts]
+  source = "hercules_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"   # keep the machine up so CDG can always reach /read
+  auto_start_machines = true
+  min_machines_running = 1
+
+# A single machine keeps one SQLite file authoritative. Do not scale >1 without
+# moving to a shared store.
