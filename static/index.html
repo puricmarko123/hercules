@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hercules — Telemetry</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #0f172a; color: #e2e8f0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    main { max-width: 56rem; margin: 0 auto; padding: 2rem 1.5rem; }
+    header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 2rem; }
+    h1 { font-size: 1.875rem; font-weight: 700; letter-spacing: -0.02em; margin: 0; }
+    .sub { color: #94a3b8; margin: 0.25rem 0 0; }
+    button {
+      font: inherit; cursor: pointer; border: none; border-radius: 6px;
+      padding: 0.5rem 1rem; color: #fff; background: #2563eb; font-weight: 500;
+    }
+    button:hover { background: #3b82f6; }
+    button.secondary { background: transparent; color: #94a3b8; }
+    button.secondary:hover { color: #e2e8f0; }
+    .card { background: #1e293b; border-radius: 8px; box-shadow: 0 1px 2px rgba(0,0,0,.3); overflow: hidden; margin-bottom: 1.5rem; }
+    .card-pad { padding: 1rem 1.25rem; }
+    canvas { width: 100% !important; max-height: 280px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.5rem 1rem; text-align: left; }
+    th { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; background: rgba(51,65,85,.5); }
+    td { font-variant-numeric: tabular-nums; border-bottom: 1px solid #334155; font-size: 0.9rem; }
+    tr:hover td { background: #273449; }
+    td.mono, th.right { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    td.value, th.right { text-align: right; }
+    .empty { text-align: center; color: #64748b; padding: 2rem; }
+    /* modal */
+    .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 40; }
+    .overlay.open { display: flex; }
+    .modal { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 1.5rem; width: 100%; max-width: 32rem; }
+    .modal h2 { margin: 0 0 1rem; font-size: 1.125rem; }
+    label { display: block; font-size: 0.8rem; color: #94a3b8; margin-bottom: 0.25rem; }
+    textarea, input {
+      width: 100%; background: #0f172a; border: 1px solid #334155; border-radius: 6px;
+      padding: 0.5rem; color: #e2e8f0; font-family: ui-monospace, monospace; font-size: 0.85rem;
+    }
+    textarea:focus, input:focus { outline: none; border-color: #2563eb; }
+    .hint { font-size: 0.75rem; color: #64748b; margin: 0.25rem 0 0; }
+    .row { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
+    .field { margin-bottom: 0.75rem; }
+    #toast { position: fixed; bottom: 1rem; right: 1rem; display: flex; flex-direction: column; gap: 0.5rem; z-index: 50; }
+    .toast { padding: 0.5rem 1rem; border-radius: 6px; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.4); transition: opacity .3s; }
+    .toast.ok { background: #059669; }
+    .toast.err { background: #dc2626; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Hercules</h1>
+        <p class="sub">IoT thermometer telemetry &middot; self-hosted</p>
+      </div>
+      <button id="set-downlink-btn">Set Downlink</button>
+    </header>
+
+    <div class="card card-pad">
+      <canvas id="chart" height="120"></canvas>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Device</th>
+            <th class="right">Temperature</th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr><td colspan="3" class="empty">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <div class="overlay" id="overlay">
+    <div class="modal">
+      <h2>Set Downlink</h2>
+      <form id="downlink-form">
+        <div class="field">
+          <label for="payload">Payload</label>
+          <textarea id="payload" name="payload" rows="5" autofocus></textarea>
+          <p class="hint">Delivered to the device on every <code>/read</code> poll.</p>
+        </div>
+        <div class="field">
+          <label for="path">Path</label>
+          <input id="path" name="path" value="/echo">
+        </div>
+        <div class="field">
+          <label for="content_type">Content-Type</label>
+          <input id="content_type" name="content_type" value="application/octet-stream">
+        </div>
+        <div class="row">
+          <button type="button" class="secondary" id="cancel-btn">Cancel</button>
+          <button type="submit">Send</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const fmtTime = ts => new Date(ts).toLocaleTimeString();
+
+    function toast(msg, kind) {
+      const root = document.getElementById('toast');
+      const el = document.createElement('div');
+      el.className = 'toast ' + (kind === 'err' ? 'err' : 'ok');
+      el.textContent = msg;
+      root.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 2500);
+    }
+
+    // --- chart ---
+    const chart = new Chart(document.getElementById('chart'), {
+      type: 'line',
+      data: { datasets: [{
+        label: 'Temperature (°C)', data: [],
+        borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,.15)',
+        fill: true, tension: 0.25, pointRadius: 2,
+      }]},
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+          x: { type: 'linear', ticks: { color: '#94a3b8', callback: v => fmtTime(v) }, grid: { color: '#1e293b' } },
+          y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
+        },
+        plugins: { legend: { labels: { color: '#cbd5e1' } } },
+      },
+    });
+
+    async function refresh() {
+      let readings;
+      try {
+        const res = await fetch('/api/readings?limit=100');
+        readings = await res.json();
+      } catch (e) { return; }
+
+      // table: newest first (API already returns DESC)
+      const tbody = document.getElementById('rows');
+      if (!readings.length) {
+        tbody.innerHTML = '<tr><td colspan="3" class="empty">No readings yet — POST {"temp":..} to /.s/sensor.</td></tr>';
+      } else {
+        tbody.innerHTML = readings.map(r =>
+          `<tr><td class="mono">${fmtTime(r.ts)}</td><td>${escapeHtml(r.device_id)}</td>` +
+          `<td class="value mono">${r.value.toFixed(2)} °C</td></tr>`
+        ).join('');
+      }
+
+      // chart: oldest first
+      const pts = readings.slice().reverse().map(r => ({ x: r.ts, y: r.value }));
+      chart.data.datasets[0].data = pts;
+      chart.update();
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    // --- downlink modal ---
+    const overlay = document.getElementById('overlay');
+    async function openModal() {
+      try {
+        const d = await (await fetch('/api/downlink')).json();
+        document.getElementById('payload').value = d.payload || '';
+        document.getElementById('path').value = d.path || '/echo';
+        document.getElementById('content_type').value = d.content_type || 'application/octet-stream';
+      } catch (e) {}
+      overlay.classList.add('open');
+    }
+    function closeModal() { overlay.classList.remove('open'); }
+
+    document.getElementById('set-downlink-btn').onclick = openModal;
+    document.getElementById('cancel-btn').onclick = closeModal;
+    overlay.onclick = e => { if (e.target === overlay) closeModal(); };
+
+    document.getElementById('downlink-form').onsubmit = async e => {
+      e.preventDefault();
+      const body = {
+        payload: document.getElementById('payload').value,
+        path: document.getElementById('path').value,
+        content_type: document.getElementById('content_type').value,
+      };
+      const res = await fetch('/api/downlink', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (res.ok) { toast('Downlink saved', 'ok'); closeModal(); }
+      else { toast(await res.text() || 'Save failed', 'err'); }
+    };
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>
